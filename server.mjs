@@ -5254,9 +5254,9 @@ const WebSocketServer=bundled('./websocket-server')
 
 // All measurements and rules in this module belong to the arcade game.
 export const planes=[
- {name:'Kestrel 42',tag:'Regional',max:75,lift:24,rate:.84,rows:4,length:23,span:24},
- {name:'Meridian 73',tag:'Twin airliner',max:94,lift:29,rate:.59,rows:7,length:35,span:34},
- {name:'Blackwing',tag:'Experimental',max:132,lift:33,rate:1.04,rows:5,length:26,span:33}
+ {name:'Kestrel 42',tag:'Regional',max:75,lift:24,rate:.84,rows:4,length:29,span:30},
+ {name:'Meridian 73',tag:'Twin airliner',max:94,lift:29,rate:.59,rows:7,length:43,span:41},
+ {name:'Blackwing',tag:'Experimental',max:132,lift:33,rate:1.04,rows:5,length:34,span:40}
 ]
 export const modes=['Training','Easy','Medium','Hard','Nightmare','Endless','Free Flight','Custom Flight']
 export const skies=['Clear','Rain','Hail','Fog','Snow','Storm','Crosswind']
@@ -5267,6 +5267,11 @@ export const jobs={
  'Water spill':'Cloth','Loose bags':'Latch','Broken seat':'Wrench','Blocked vent':'Coolant',
  'Broken intercom':'Battery','Snack shortage':'Crate','Wiper jam':'Wrench','Broken light':'Battery'
 }
+export const wingRole=r=>r==='left'||r==='right'
+export const siteFor=id=>['Engine fault','Engine flare','Fuel drain','Stuck flaps'].includes(id)?'Wing':
+ ['Assist fault','Gear jam','Power cut','Radio outage','Dark instruments','Wiper jam'].includes(id)?'Bay':'Cabin'
+export const gaugeAt=(t,n)=>.5+.5*Math.sin(t*(2.2+n*.4))
+export const zoneAt=n=>[.52,.73,.26][n]
 export const tools=[...new Set(Object.values(jobs)),'Sandwich','Water']
 const names=['Sora','Eli','Max','Lena','Ravi','Tess','Bo','Nina','Sky','Tao','Ari','Jules','Remy','Uma']
 export const clamp=(x,l,h)=>Math.max(l,Math.min(h,x))
@@ -5340,8 +5345,8 @@ export function newFlight(opt={}){
   x:0,y:0,z:416,yaw:0,pitch:0,bank:0,vy:0,speed:0,power:0,gear:true,wheels:1,assist:false,flaps:false,belt:false,lights:true,wiper:false,
   air:false,landings:0,damage:0,calm:100,food:14,water:14,temp:22,fuel:100,wind:0,windTime:0,
   next:0,nextSky:35,nextCall:17,nextBot:9,issues:[],passengers:[],rush:0,final:null,report:null,flash:0,
-  notice:'',seq:0,until:0,pa:0,target:1,paused:false,door:false,bins:0,cart:0,holds:['',''],roles:['pilot','cabin'],crew:false,debug:false,combo:0}
- s.next=s.period*.72
+  notice:'',seq:0,until:0,pa:0,target:1,paused:false,down:false,detent:0,door:false,bins:0,cart:0,holds:['',''],roles:['pilot','cabin'],crew:false,debug:false,combo:0}
+ s.next=s.period*.53;s.tune={n:0,ready:0,cool:0,wins:0};s.repairs=0;s.nextGust=14;s.gust=0;s.gustEnd=0;s.gustPower=0;s.drop=null;s.stall=false;s.nextVisitor=18+roll(s)*20;s.visitor=null;s.rescues=0
  const count=planes[plane].rows*2
  for(let i=0;i<(custom?clamp(parseInt(opt.count)||count,1,count):count);i++){
   s.passengers.push({name:names[(i+seed%14)%14],kind:Math.floor(roll(s)*4),calm:91+Math.floor(roll(s)*10),need:'',due:0,panic:false})
@@ -5366,7 +5371,7 @@ export function fail(s,reason){
 }
 export function event(s,id){
  if(!(Object.hasOwn(jobs,id))||broken(s,id))return
- s.issues.push({id,progress:0});s.damage=clamp(s.damage+5,0,100)
+ s.issues.push({id,progress:0,began:s.elapsed});s.damage=clamp(s.damage+5,0,100)
  if(id==='Snack shortage')s.food=0
  if(id==='Stuck flaps')s.flaps=true
  if(id==='Engine flare')s.damage+=4
@@ -5375,9 +5380,9 @@ export function event(s,id){
 export const grades=['S+','A','B','C','D']
 function touchdown(s){
  const f=field(s),strip=onStrip(s)
- const cause=ground(s,s.x,s.z).water?'Water landing':s.wheels<.95?'Gear retracted':Math.abs(s.bank)>.36?'Uneven touchdown':s.vy< -8?'Hard landing':s.speed>54?'Too fast':!strip&&s.speed>39?'Rough terrain':''
+ const cause=ground(s,s.x,s.z).water?'Water landing':s.wheels<.95?'Gear retracted':s.vy< -8?'Hard landing':Math.abs(s.bank)>.36||Math.abs(s.pitch)>.38?'Uneven touchdown':s.speed>54?'Too fast':!strip&&s.speed>39?'Rough terrain':''
  if(cause){fail(s,cause);return}
- s.landings++;s.air=false
+ s.landings++;s.air=false;s.stall=false;s.down=false
  const hit=strip&&f.i===s.target&&f.j===0
  const quality=100-Math.abs(s.vy)*4-Math.abs(s.bank)*37-s.damage*.24-(100-s.calm)*.22-(strip?0:22)
  const grade=grades[quality>=93?0:quality>=82?1:quality>=70?2:quality>=55?3:4]
@@ -5405,8 +5410,11 @@ function attend(s,i,kind){
  p.calm=Math.min(100,p.calm+(match?31:11))
  say(s,p.name+'  /  '+(p.need?'Needs '+p.need:'Reassured'),2)
 }
-function repair(s,tool){
- const issue=s.issues.find(q=>jobs[q.id]===tool)
+function repair(s,tool,role){
+ const here=wingRole(role)?'Wing':role==='bay'?'Bay':['cabin','galley'].includes(role)?'Cabin':'Pilot'
+ const candidates=s.issues.filter(q=>jobs[q.id]===tool)
+ const issue=candidates.find(q=>siteFor(q.id)===here)||candidates[0]
+ if(issue&&s.crew&&role&&here!==siteFor(issue.id))return say(s,'Go to '+siteFor(issue.id)+' to fix '+issue.id,3)
  if(!issue)return say(s,s.issues.length?'Use '+jobs[s.issues[0].id]+' on '+s.issues[0].id:'Systems clear')
  if(++issue.progress<2)return say(s,tool+'  /  Use once more',2)
  s.issues.splice(s.issues.indexOf(issue),1)
@@ -5414,32 +5422,73 @@ function repair(s,tool){
  if(tool==='Crate')s.food=14
  if(tool==='Cell')s.fuel=Math.min(100,s.fuel+28)
  s.damage=Math.max(0,s.damage-6)
- say(s,issue.id+' cleared')
+ s.repairs=(s.repairs||0)+1;say(s,issue.id+' cleared')
 }
 export function action(s,who,a){
  if(typeof a!=='string'||a.length>60)return
- const [key,arg]=a.split(':'),p=who===0,role=s.roles[who],captain=p&&role==='pilot',held=s.holds[who]
+ const [key,arg]=a.split(':'),p=who===0,role=s.roles[who],captain=role==='pilot',held=s.holds[who]
  if(key==='pause'&&p&&!s.final){s.paused=!s.paused;return}
  if(s.paused)return
+ const wing=['left','right'].includes(role)
+ if(s.down&&!captain&&!['ground','glide'].includes(role)&&!s.final){
+  if(key==='station'&&!s.roles.includes('pilot')){s.roles[who]='pilot';s.holds[who]=''}
+  return
+ }
+ if(key==='stairs'&&['cabin','galley','pilot'].includes(role)&&!s.final){
+  s.roles[who]=role==='galley'?'cabin':'galley';return
+ }
+ if(key==='stock'&&role==='galley'&&!s.final){
+  if(broken(s,'Galley outage'))return say(s,'Fix galley power with a Battery')
+  if(broken(s,'Snack shortage'))return say(s,'Use a Crate to clear the shortage')
+  s.food=s.water=14;say(s,'Snack cart stocked  /  14 meals and drinks');return
+ }
+ if(key==='wing'&&['cabin','bay','pilot'].includes(role)&&['left','right'].includes(arg)&&!s.final){
+  s.roles[who]=arg;return
+ }
+ if(key==='return'&&wing){s.roles[who]='cabin';return}
  if(key==='bin'&&role==='cabin'&&Number.isInteger(+arg)&&+arg>=0&&+arg<14){s.bins^=(1<<+arg);return}
- if(key==='station'&&p&&['pilot','cabin','bay'].includes(role)){
+ if(key==='station'&&['pilot','cabin','bay','galley','left','right'].includes(role)&&!s.final){
+  if(!captain&&s.roles.includes('pilot'))return
   s.roles[who]=captain?'cabin':'pilot';s.holds[who]='';return
  }
- if(key==='bay'&&['bay','cabin'].includes(role)){s.roles[who]=role==='bay'?'cabin':'bay';return}
- if(key==='exit'&&['pilot','cabin','bay'].includes(role)&&s.y===0&&s.speed<1){
+ if(key==='bay'&&['bay','cabin','left','right'].includes(role)){s.roles[who]=role==='bay'?'cabin':'bay';return}
+ if(key==='exit'&&['pilot','cabin','bay','galley'].includes(role)&&s.y===0&&s.speed<1){
   s.roles[who]='ground';s.door=true;s.holds[who]='';return
  }
  if(key==='board'&&role==='ground'&&s.y===0&&s.speed<1){s.roles[who]='cabin';return}
- if(key==='glide'&&['pilot','cabin','bay'].includes(role)&&s.y>=10){s.roles[who]='glide';s.holds[who]='';return}
+ if(key==='glide'&&['pilot','cabin','bay','galley','left','right'].includes(role)&&s.y>=10){s.roles[who]='glide';s.holds[who]='';return}
  if(key==='touch'&&role==='glide'){s.roles[who]='ground';return}
  if(s.final)return
  if(key==='supply'&&(!onStrip(s)||s.speed>=1||s.y>0||role==='glide'||role==='ground'))return say(s,'Park on the strip and board to restock')
  if(key==='supply'){
   s.food=s.water=14;s.damage=0;s.issues=[];s.fuel=100;s.temp=22;say(s,'Restocked at '+field(s).name);return
  }
- if(!['pilot','cabin','bay'].includes(role))return
+ if(!wing&&!['pilot','cabin','bay','galley'].includes(role))return
+ if(key==='tag'&&s.visitor&&['pilot','cabin','galley'].includes(role)){
+  const v=s.visitor
+  if(v.next>s.elapsed||Number(arg)!==v.lane)return
+  v.next=s.elapsed+.4;v.lane=(v.lane+1+Math.floor(roll(s)*2))%3
+  if(--v.left<=0){s.visitor=null;s.rescues=(s.rescues||0)+1;say(s,'Intruder contained  /  Cabin secure')}
+  return
+ }
+ if(key==='encounter'&&s.mode==='Training'&&!s.visitor){visitor(s,arg==='alien');return}
  if(key==='tool'){s.holds[who]=tools.includes(arg)?arg:'';return}
- if(key==='repair')return repair(s,held)
+ if(key==='repair')return repair(s,held,role)
+ if(wing&&key==='tune'){
+  const t=s.tune??={n:0,ready:0,cool:0,wins:0}
+  if(t.ready>s.elapsed||t.cool>s.elapsed)return
+  t.ready=s.elapsed+.43
+  if(Math.abs(gaugeAt(s.elapsed,t.n)-zoneAt(t.n))>.205){
+   t.n=0;return say(s,'Missed the mark  /  Try again',1.3)
+  }
+  if(++t.n<3)return say(s,'Wing sync  /  '+t.n+' of 3',1.2)
+  t.n=0;t.cool=s.elapsed+14;t.wins++
+  s.fuel=Math.min(100,s.fuel+12);s.damage=Math.max(0,s.damage-8)
+  for(const x of s.passengers)if(!x.panic)x.calm=Math.min(100,x.calm+6)
+  return say(s,'Wing synced  /  Fuel +12  •  Hull +8',3)
+ }
+ if(key==='drill'&&s.mode==='Training'&&!s.issues.length){event(s,'Engine fault');return}
+ if(wing)return
  if(key==='person'&&Number.isInteger(+arg))return attend(s,+arg,['Sandwich','Water'].includes(held)?held:'Talk')
  if(key==='announce'&&s.pa<=s.elapsed){
   if(broken(s,'Broken intercom'))return say(s,'Intercom offline')
@@ -5453,19 +5502,62 @@ export function action(s,who,a){
  case 'gear': if(!s.air||broken(s,'Gear jam'))return say(s,s.air?'Gear jam  /  Wrench':'Gear locked on ground')
   s.gear=!s.gear;break
  case 'flaps': if(!broken(s,'Stuck flaps'))s.flaps=!s.flaps;break
- case 'assist':s.assist=!s.assist;break
+ case 'assist':s.assist=!s.assist;say(s,broken(s,'Assist fault')?'Autopilot fault • Bay / Wrench':s.assist?'Autopilot on  /  Leveling only':'Autopilot off  /  Manual pitch',2);break
  case 'belt':s.belt=!s.belt;say(s,s.belt?'Please fasten seatbelts':'Seatbelt sign off',2);break
  case 'wiper':s.wiper=!s.wiper;break
  case 'temp':s.temp=clamp(s.temp+(arg==='up'?3:-3),-12,48);break
  case 'power':if(Number.isFinite(+arg))s.power=clamp(+arg,0,1);break
- case 'effect':if(s.plane===2)s.flash=4;break
+ case 'effect':
+  if(s.plane===2&&s.air&&!s.drop){
+   s.drop={x:s.x,z:s.z,y:s.y,age:0,fall:clamp(1+s.y/95,1.25,4)}
+   say(s,'Nova released',1.6)
+  }break
+ }
+}
+function visitor(s,alien){
+ s.visitor={kind:alien?'Alien swarm':'Saboteur',lane:1,next:0,left:alien?4:3,end:s.elapsed+26}
+ say(s,s.visitor.kind+'  /  Use the stasis blaster')
+}
+const radioLines={"day": "Flight seven, this is tower. Clear skies at departure.", "night": "Flight seven, tower. Night operations in effect. Runway lights are on.", "dusk": "Flight seven, tower. Nightfall approaching. Watch for runway lights.", "gust": "Flight seven, tower. Turbulence ahead. Fasten seat belts.", "Clear": "Flight seven, tower. Weather clearing ahead.", "Rain": "Flight seven, tower. Rain moving in. Expect reduced visibility.", "Fog": "Flight seven, tower. Fog bank ahead. Visibility dropping.", "Storm": "Flight seven, tower. Storm front approaching. Expect rough air.", "Hail": "Flight seven, tower. Hail ahead. Prepare for turbulence.", "Snow": "Flight seven, tower. Snow moving in. Watch for low visibility.", "Crosswind": "Flight seven, tower. Strong crosswinds ahead.", "currentRain": "Flight seven, tower. Rain on your route.", "currentHail": "Flight seven, tower. Hail on your route.", "currentFog": "Flight seven, tower. Fog on your route.", "currentSnow": "Flight seven, tower. Snow on your route.", "currentStorm": "Flight seven, tower. Storms on your route.", "currentCrosswind": "Flight seven, tower. Strong crosswinds on your route."}
+function towerTick(s){
+ const t=s.elapsed,air=s.airtime
+ const r=s.radio??={id:0,until:0,pending:[],forecast:null}
+ const queue=(key,expires)=>r.pending.push({key,expires})
+ if(!r.start&&t>=1.25){
+  r.start=true
+  if(s.clock<.116||s.clock>=.884){
+   queue('night',t+9)
+   if(s.weather!=='Clear')queue('current'+s.weather,t+17)
+  }else queue(s.weather==='Clear'?'day':'current'+s.weather,t+9)
+ }
+ if(s.cycle&&s.clock>=.848&&s.clock<.884&&!r.dusk){
+  queue('dusk',t+21);r.dusk=true
+ }
+ if(s.clock<.7)r.dusk=false
+ if(s.air&&s.mode!=='Training'&&s.nextGust-air<=8&&s.nextGust>air&&r.gust!==s.nextGust){
+  r.gust=s.nextGust;queue('gust',t+(s.nextGust-air)-1)
+ }
+ if(s.air&&!['Training','Free Flight','Custom Flight'].includes(s.mode)){
+  if(!r.forecast&&air>=s.nextSky-13){
+   const options=skies.filter(v=>v!==s.weather)
+   r.forecast=options[Math.floor(roll(s)*options.length)]
+   s.nextSky=Math.max(air+13,s.nextSky)
+   queue(r.forecast,t+11)
+  }
+  if(r.forecast&&air>=s.nextSky){
+   s.weather=r.forecast;r.forecast=null;s.nextSky=air+27+roll(s)*24
+  }
+ }
+ r.pending=r.pending.filter(m=>m.expires>t)
+ if(t>=r.until&&r.pending.length&&!broken(s,'Radio outage')){
+  const next=r.pending.sort((a,b)=>a.expires-b.expires).shift()
+  r.id++;r.key=next.key;r.message=radioLines[next.key];r.until=t+6
  }
 }
 function cabinTick(s,dt){
  const t=s.elapsed,has=id=>broken(s,id)
- if(t>s.nextSky&&s.mode!=='Training'&&s.mode!=='Free Flight'&&s.mode!=='Custom Flight'){
-  s.weather=skies[Math.floor(roll(s)*skies.length)];s.nextSky=t+27+roll(s)*24
-  say(s,'Weather  /  '+s.weather)
+ if(s.period&&!s.visitor&&s.airtime>=(s.nextVisitor??35)){
+  visitor(s,roll(s)<.5);s.nextVisitor=s.airtime+55+roll(s)*66
  }
  if(s.period&&s.airtime>=s.next&&s.issues.length<(s.level===4?4:2)){
   const keys=Object.keys(jobs).filter(k=>!has(k));event(s,keys[Math.floor(roll(s)*keys.length)])
@@ -5494,16 +5586,28 @@ function cabinTick(s,dt){
   const i=s.passengers.findIndex(p=>!p.panic&&(p.need||p.calm<54))
   const urgent=s.issues.find(f=>['Engine flare','Fuel drain','Gear jam','Galley outage','Snack shortage'].includes(f.id))
   const task=urgent||s.issues[0]
-  if(task&&(urgent||i<0||task.progress||s.passengers[i].calm>25)){repair(s,jobs[task.id])}
+  if(task&&s.elapsed-(task.began??0)>40&&(urgent||i<0||task.progress||s.passengers[i].calm>25)){repair(s,jobs[task.id])}
   else if(i>=0){const p=s.passengers[i];attend(s,i,(p.need==='Water'&&s.water||p.need==='Sandwich'&&s.food)?p.need:'Talk')}
  }
 }
 export function step(s,dt,cmd={}){
  if(s.paused||s.final)return
  s.elapsed+=dt;s.flash=Math.max(0,s.flash-dt)
- const helm=s.roles[0]==='pilot',stick=helm?axis(cmd.turn):0,lift=helm?axis(cmd.pitch):0
+ if(s.visitor&&s.elapsed>=s.visitor.end){
+  const alien=s.visitor.kind==='Alien swarm'
+  s.visitor=null;s.damage+=7
+  for(const p of s.passengers)if(!p.panic)p.calm=Math.max(1,p.calm-13)
+  event(s,alien?'Power cut':'Radio outage')
+ }
+ const helm=s.roles.includes('pilot'),stick=helm?axis(cmd.turn):0,lift=helm?axis(cmd.pitch):0
  const spec=planes[s.plane],assist=s.assist&&!broken(s,'Assist fault')
+ if(s.drop){
+  const d=s.drop;d.age+=dt
+  if(d.age>=d.fall+5)s.drop=null
+  else if(d.age>=d.fall&&!d.pulse){d.pulse=true;s.flash=4;say(s,'Nova bloom',2)}
+ }
  if(s.cycle)s.clock=(s.clock+dt/750)%1
+ towerTick(s)
  s.wheels+=clamp((s.gear?1:0)-s.wheels,-dt,dt)
  s.power=clamp(s.power+dt*(helm?axis(cmd.power)*.48:0),0,1)
  if(!s.air&&(!helm||cmd.brake))s.power=0
@@ -5514,19 +5618,54 @@ export function step(s,dt,cmd={}){
  s.fuel=clamp(s.fuel-dt*(s.power*.11+(broken(s,'Fuel drain')?.76:0)),0,100)
  const rough={Storm:1,Hail:.68,Crosswind:1.2,Snow:.26,Rain:.17}[s.weather]||0
  s.wind=s.air?rough*(.54*Math.sin(s.elapsed*1.4)+.4*Math.sin(s.elapsed*.5)):0
+ if(s.air&&s.mode!=='Training'&&s.airtime>=(s.nextGust??14)){
+  const t=s.airtime
+  s.gustStart=t;s.gustEnd=t+3+roll(s)*4;s.nextGust=s.gustEnd+Math.max(5,21-rough*10)+roll(s)*12
+  s.gustPower=.33+rough*.7+roll(s)*.16
+  say(s,'Turbulence  /  Seatbelts on',3)
+ }
+ const envelope=s.air?clamp(Math.min(s.gustEnd-s.airtime,(s.airtime-(s.gustStart||0))*2),0,1):0
+ const w=s.elapsed
+ s.gust=envelope?(s.gustPower||0)*envelope*(.62*Math.sin(w*3.4)+.36*Math.cos(w*6.3)+.25*Math.sin(w*1.6)):0
+ s.wind+=s.gust
+ if(s.air)s.pitch=angle(s.pitch+s.gust*dt*(assist?.023:.081))
  s.bank+=((s.air?-stick*.68-s.wind*(assist?.045:.14):0)-s.bank)*Math.min(1,dt*(assist?5:3.5))
  s.yaw=angle(s.yaw+(s.air?s.bank*spec.rate:-stick*.56*Math.min(1,s.speed/10))*dt)
- s.pitch=clamp(s.pitch+lift*dt*.42,-.46,.52)
- if(!lift&&assist)s.pitch*=Math.exp(-dt*1.65)
+ // Continuous pitch. A brief detent makes it easy to stop on vertical or complete a loop.
+ const half=Math.PI/2, old=s.pitch
+ const rate=.42+.49*clamp((Math.abs(old)-.22)/.64,0,1)
+ if(lift&&Math.sign(lift)!==s.detentDir||!lift&&assist)s.detent=0
+ if(s.detent>0)s.detent-=dt
+ else if(!lift&&assist)s.pitch*=Math.exp(-dt*1.65)
+ else if(!lift&&s.air){
+  // Pitch toward the ground when the stick is released, even when inverted.
+  const rate=.011+.019*(1-s.power)
+  s.pitch=angle(s.pitch-Math.sign(Math.cos(old))*Math.min(rate*dt,Math.abs(angle(old+half))))
+ }
+ else {
+  s.pitch=angle(old+lift*dt*rate)
+  for(const v of [-half,half])if((old-v)*(s.pitch-v)<=0&&old!==v&&Math.abs(s.pitch-old)<1){
+   s.pitch=v;s.detent=.36;s.detentDir=Math.sign(lift)
+  }
+ }
+ s.down=s.air&&Math.cos(s.pitch)*Math.cos(s.bank)<(s.down?.78:.49)
  if(!s.air){s.pitch=clamp(s.pitch,0,s.speed>spec.lift*.75?.23:0);if(s.speed>1)s.door=false}
  const min=spec.lift*(s.flaps?.78:1)
- const climb=Math.sin(s.pitch)*s.speed-Math.max(0,min-s.speed)*.84+s.wind*(assist?.32:1.2)
+ const stalled=s.air&&s.speed<min*(s.stall?1.04:.81)
+ if(stalled&&!s.stall)say(s,'STALL  /  Add power and ease the nose down')
+ if(s.stall&&!stalled)say(s,'Lift restored',2)
+ s.stall=stalled
+ if(stalled){
+  s.pitch+=clamp(-.34-s.pitch,-dt*.76,dt*.76)
+  s.bank+=dt*.17*Math.sin(s.elapsed*13)
+ }
+ const climb=(stalled?Math.min(-6,Math.sin(s.pitch)*s.speed):Math.sin(s.pitch)*s.speed)-Math.max(0,min-s.speed)*.84+s.wind*(assist?.32:1.2)+s.gust*(assist?2.3:5.6)
  s.vy+=(climb-s.vy)*Math.min(1,dt*3)
  if(!s.air&&s.speed>min&&s.pitch>.046){s.air=true;s.vy=Math.max(s.vy,1.4);s.report=null;say(s,'Airborne  /  '+route(s).name)}
  if(!s.air)s.vy=0
  const travel=s.speed*dt*Math.cos(s.pitch)
- s.x-=Math.sin(s.yaw)*travel-s.wind*dt*3;s.z-=Math.cos(s.yaw)*travel
- s.distance+=travel;s.y=Math.max(0,s.y+s.vy*dt)
+ s.x-=Math.sin(s.yaw)*travel-s.wind*dt*3+s.gust*dt*5;s.z-=Math.cos(s.yaw)*travel
+ s.distance+=s.speed*dt;s.y=Math.max(0,s.y+s.vy*dt)
  const hit=obstacle(s,s.x,s.z,s.y)
  if(hit){fail(s,hit.type==='hill'?'Mountain collision':'Obstacle collision');return}
  if(s.air){
@@ -5601,9 +5740,10 @@ wss.on('connection',c=>{
   if(rooms.get(room.code)!==room)return
   if(m.type==='input'){
    room.poses[who]=pose(m)
-   if(!who){room.cmd={turn:axis(m.turn),pitch:axis(m.pitch),power:axis(m.power),brake:!!m.brake};room.last=now}
+   if(room.s.roles[who]==='pilot'){room.cmd={turn:axis(m.turn),pitch:axis(m.pitch),power:axis(m.power),brake:!!m.brake};room.last=now}
   }
   if(m.type==='action'){
+   const seat=room.s.roles.indexOf('pilot')
    if(m.a==='restart'&&!who){
     score(room)
     const old=room.s;room.s=newFlight({...old,long:old.gap===7200,count:old.passengers.length,night:old.clock<.15})
@@ -5612,6 +5752,8 @@ wss.on('connection',c=>{
     const v=room.poses[who]?.pos
     if(v&&Math.hypot(v[0]-room.s.x,v[2]-room.s.z)<27)action(room.s,who,m.a)
    }else action(room.s,who,m.a)
+   if(seat!==room.s.roles.indexOf('pilot')){room.cmd={};room.last=0}
+
   }
  })
  c.on('close',()=>{
@@ -5619,6 +5761,7 @@ wss.on('connection',c=>{
   if(!who){
    score(room);rooms.delete(room.code);send(room.users[1],{type:'end'});room.users[1]?.close()
   }else{
+   if(room.s.roles[1]==='pilot'){room.cmd={};room.last=0;room.s.paused=false}
    room.users[1]=room.poses[1]=null;room.s.crew=false;room.s.holds[1]='';room.s.roles[1]='cabin'
   }
  })
