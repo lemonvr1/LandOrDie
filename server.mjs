@@ -5414,8 +5414,9 @@ export function newFlight(opt={}){
   x:0,y:0,z:416,yaw:0,pitch:0,bank:0,vy:0,speed:0,power:0,gear:true,wheels:1,assist:false,flaps:false,belt:false,lights:true,wiper:false,
   air:false,landings:0,damage:0,calm:100,food:14,water:14,temp:22,fuel:100,wind:0,windTime:0,
   next:0,nextSky:35,nextCall:17,nextBot:9,issues:[],passengers:[],rush:0,final:null,report:null,flash:0,
-  notice:'',seq:0,until:0,pa:0,target:1,paused:false,down:false,detent:0,door:false,bins:0,cart:0,holds:['',''],roles:['pilot','cabin'],crew:false,debug:false,combo:0}
- s.nextBalloon=35+hash(2,7,s.seed)*24;s.feet=[null,null];s.next=s.period*.53;s.tune={n:0,ready:0,cool:0,wins:0};s.repairs=0;s.nextGust=14;s.gust=0;s.gustEnd=0;s.gustPower=0;s.drop=null;s.stall=false;s.nextVisitor=18+roll(s)*20;s.visitor=null;s.rescues=0
+  notice:'',seq:0,until:0,pa:0,target:1,paused:false,down:false,detent:0,door:false,bins:0,cart:0,holds:['','','',''],roles:['pilot','cabin','cabin','cabin'],crew:false,debug:false,combo:0}
+ s.nextBalloon=35+hash(2,7,s.seed)*24;s.feet=Array(4).fill(null);s.next=s.period*.53;s.tune={n:0,ready:0,cool:0,wins:0};s.repairs=0;s.nextGust=14;s.gust=0;s.gustEnd=0;s.gustPower=0;s.drop=null;s.stall=false;s.nextVisitor=18+roll(s)*20;s.visitor=null;s.rescues=0
+ outfitting(s,opt)
  const count=planes[plane].rows*2
  for(let i=0;i<(custom?clamp(parseInt(opt.count)||count,1,count):count);i++){
   s.passengers.push({name:names[(i+seed%14)%14],kind:Math.floor(roll(s)*4),calm:91+Math.floor(roll(s)*10),need:'',due:0,panic:false})
@@ -5450,7 +5451,12 @@ export function event(s,id){
 export const grades=['S+','A','B','C','D']
 function touchdown(s){
  const f=field(s),strip=onStrip(s)
- const cause=ground(s,s.x,s.z).water?'Water landing':s.wheels<.95?'Gear retracted':s.vy< -8?'Hard landing':Math.abs(s.bank)>.36||Math.abs(s.pitch)>.38?'Uneven touchdown':s.speed>54?'Too fast':!strip&&s.speed>39?'Rough terrain':''
+ if(ground(s,s.x,s.z).water){
+  if(s.speed>48||s.vy< -7||Math.abs(s.bank)>.29||Math.abs(s.pitch)>.32||s.stall)return fail(s,'Hard water impact')
+  const speed=Math.round(s.speed),sink=Math.abs(s.vy).toFixed(1)
+  startEvac(s,true);s.report.speed=speed;s.report.sink=sink;s.landings++;return
+ }
+ const cause=s.wheels<.95?'Gear retracted':s.vy< -8?'Hard landing':Math.abs(s.bank)>.36||Math.abs(s.pitch)>.38?'Uneven touchdown':s.speed>54?'Too fast':!strip&&s.speed>39?'Rough terrain':''
  if(cause){fail(s,cause);return}
  s.landings++;s.air=false;s.stall=false;s.down=false
  const hit=strip&&f.i===s.target&&f.j===0
@@ -5544,7 +5550,7 @@ function detach(s,i,f){
 }
 function feetTick(s,dt,walk){
  s.feet??=[null,null]
- for(let i=0;i<2;i++){
+ for(let i=0;i<s.roles.length;i++){
   const r=s.roles[i]
   if(wingRole(r)){
    const f=s.feet[i]??=wingStart(s,r),d=r==='left'?-1:1
@@ -5576,7 +5582,7 @@ function feetTick(s,dt,walk){
     if(hit||ground(s,f.x,f.z).water||Math.hypot(f.vx,f.vy,f.vz)>11){
      s.roles[i]='dead';s.holds[i]=''
      say(s,'Crew member fell from the wing',4)
-     if(!s.crew||s.roles.every(v=>v==='dead'))fail(s,'Fell from the wing')
+     if(!s.crew||s.roles.every((v,k)=>!s.connected?.[k]||v==='dead'))fail(s,'Fell from the wing')
     }else{s.roles[i]='ground';say(s,'Landed on foot',2)}
    }
   }
@@ -5590,6 +5596,8 @@ export function action(s,who,a){
  if(s.paused)return
  const wing=['left','right'].includes(role)
  if(s.destroyed)return
+ if(rescueAction(s,who,key,arg))return
+ if(['station','stairs','wing','bay','exit','glide','tool'].includes(key))releaseCargo(s,who)
  if(role==='dead'||role==='freefall'){
   if(s.final)return
   if(role==='freefall'&&key==='glide'&&s.feet[who].y>=10)s.roles[who]='glide'
@@ -5655,7 +5663,15 @@ export function action(s,who,a){
  }
  if(key==='drill'&&s.mode==='Training'&&!s.issues.length){event(s,'Engine fault');return}
  if(wing)return
- if(key==='person'&&Number.isInteger(+arg))return attend(s,+arg,['Sandwich','Water'].includes(held)?held:'Talk')
+ if(key==='person'&&Number.isInteger(+arg)){
+  const kind=['Sandwich','Water'].includes(held)?held:'Talk',before=s.food+s.water
+  attend(s,+arg,kind)
+  if(s.food+s.water<before){
+   const o=s.cargo?.find(o=>o.owner===who)
+   if(o){Object.assign(o,{owner:-1,x:.4,y:.18,z:1.6,vx:0,vy:0,vz:0});s.holds[who]=''}
+  }
+  return
+ }
  if(key==='announce'&&s.pa<=s.elapsed){
   if(broken(s,'Broken intercom'))return say(s,'Intercom offline')
   s.pa=s.elapsed+12;for(const x of s.passengers)if(!x.panic)x.calm=Math.min(100,x.calm+7)
@@ -5762,7 +5778,10 @@ function cabinTick(s,dt){
 }
 export function step(s,dt,cmd={}){
  if(s.paused||s.final)return
- s.elapsed+=dt;s.flash=Math.max(0,s.flash-dt)
+ s.elapsed+=dt
+ if(s.evac){evacuationTick(s,dt,cmd.walk);return}
+ cabinPhysics(s,dt,cmd.poses)
+ s.flash=Math.max(0,s.flash-dt)
  if(s.visitor&&s.elapsed>=s.visitor.end){
   const alien=s.visitor.kind==='Alien swarm'
   s.visitor=null;s.damage+=7
@@ -5859,6 +5878,157 @@ export function step(s,dt,cmd={}){
  }else if(ground(s,s.x,s.z).water)fail(s,'Water landing')
 }
 
+// Shared rescue and loose-object simulation. All units and rules are for arcade play.
+export function outfitting(s,opt={}){
+ const hex=v=>typeof v==='string'&&/^#[a-f0-9]{6}$/i.test(v)?v:''
+ s.airline=String(opt.airline||'Sunbay').replace(/[^a-z0-9 .&-]/gi,'').trim().slice(0,18)||'Sunbay'
+ s.tint=hex(opt.tint);s.uniform=hex(opt.uniform)||'#207eaa'
+ s.count=1;s.connected=[true,false,false,false]
+ s.cargo=[['Bag',-.42,.16,-3.6],['Bag',.43,.16,.9],['Water',.32,.14,-2.4],['Sandwich',-.35,.05,-.7],
+ ['Bag',.47,.16,-1.6],['Water',-.35,.14,.3]].map(([kind,x,y,z])=>({kind,x,y,z,vx:0,vy:0,vz:0,spin:0,owner:-1}))
+ s.nextBolt=10;s.nextLeak=43+hash(3,4,s.seed)*25;s.blackout=0;s.pressure=100
+}
+function newIncident(s,type){
+ if(type==='bolt'){
+  s.blackout=9;s.bolt=s.elapsed;s.nextBolt=s.airtime+26+hash(s.seed,s.elapsed,4)*24
+  say(s,'Lightning • Instruments offline for 9 seconds',4)
+ }else if(!s.leak){
+  s.leak=true;s.nextLeak=s.airtime+100+hash(s.seed,s.elapsed,6)*70
+  for(const o of s.cargo)if(o.owner<0)o.vy=3
+  say(s,'Cabin pressure falling • Seal the breach',6)
+ }
+}
+function releaseCargo(s,i){
+ for(const o of s.cargo||[])if(o.owner===i){o.owner=-1;o.vy=Math.max(.35,o.vy)}
+}
+function rescueAction(s,i,key,arg){
+ const r=s.roles[i],active=['pilot','cabin','galley','bay'].includes(r)
+ if(key==='letgo'){
+  releaseCargo(s,i);s.holds[i]='';return true
+ }
+ if(key==='carry'){
+  const o=s.cargo?.[+arg]
+  if(r==='cabin'&&o?.owner===-1&&!s.down&&!s.evac&&!s.final){
+   releaseCargo(s,i);o.owner=i;s.holds[i]=o.kind
+  }
+  return true
+ }
+ if(key==='exercise'&&s.mode==='Training'&&!s.evac&&!s.final&&active){
+  if(arg==='ocean'&&r==='pilot'&&!s.air&&s.speed<1){
+   let sea
+   for(let x=1;x<60&&!sea;x++)for(let z=0;z<6;z++)if(ground(s,x*tile,-z*tile).water){sea={x:x*tile,z:-z*tile};break}
+   if(!sea)return true
+   Object.assign(s,sea,{air:true,y:22,speed:38,power:38/planes[s.plane].max,vy:-2,pitch:-.065,bank:0,yaw:0,gear:false,wheels:0,assist:false,weather:'Clear',visitor:null})
+   say(s,'Water drill • Keep wings level and sink below 7 m/s',6)
+  }else if(arg==='bolt'||arg==='leak')newIncident(s,arg)
+  return true
+ }
+ if(key==='seal'&&s.leak&&r==='cabin'){
+  s.leak=false;say(s,'Breach sealed • Restoring pressure',4);return true
+ }
+ if(key==='evacuate'&&active&&!s.evac&&!s.air&&s.y===0&&s.speed<1&&(!s.final||s.final==='Arrived')){
+  startEvac(s,false);return true
+ }
+ const e=s.evac
+ if(!e)return false
+ if(key==='touch'&&r==='glide'){s.roles[i]='ground';s.feet[i]=null}
+ if(key==='deploy'&&active&&!e.deploy){
+  e.deploy=s.elapsed+.01;s.door=true
+  say(s,e.wet?'Rafts inflating • Rally the passengers':'Slides inflating • Rally the passengers')
+ }
+ if(key==='rally'&&active&&e.deploy&&s.elapsed>=e.deploy+1.6&&!e.order)e.order=s.elapsed
+ if(key==='escape'&&active&&e.saved>=s.passengers.length){
+  s.roles[i]='slide';s.feet[i]={age:0,...escapePoint(s,(i%2?-1:1)*2.69,-8.6),y:2.63};s.holds[i]='';releaseCargo(s,i)
+ }
+ return true
+}
+function startEvac(s,wet){
+ s.evac={wet,deploy:0,order:0,saved:0,complete:false,targets:[]}
+ s.air=false;s.final=null;s.visitor=null;s.leak=false;s.blackout=0;s.stall=s.down=false;s.takeoff=0;s.gust=0;s.wind=0
+ s.speed=s.power=s.pitch=s.bank=s.vy=0
+ s.gear=!wet;s.wheels=wet?0:1
+ s.report={title:wet?'Water landing':'Evacuation',speed:0,sink:'0',grade:'—'}
+ for(let i=0;i<4;i++){
+  if(wingRole(s.roles[i])||s.roles[i]==='dead'||s.roles[i]==='freefall')s.roles[i]='cabin'
+  releaseCargo(s,i);s.holds[i]=''
+ }
+ if(wet){
+  for(const [x,z] of [[17,-29],[-24,-53],[28,-74]]){
+   const p=escapePoint(s,x,z)
+   if(!ground(s,p.x,p.z).water){p.x=s.x+Math.sign(Math.round(s.x/tile)*tile-s.x)*Math.abs(x);p.z=s.z+Math.sign(Math.round(s.z/tile)*tile-s.z)*Math.abs(z)}
+   s.evac.targets.push({...p,found:false})
+  }
+ }
+ say(s,wet?'Splashdown • Deploy rafts':'Evacuation • Deploy slides',5)
+}
+export function escapePoint(s,x,z){
+ return {x:s.x+Math.cos(s.yaw)*x+Math.sin(s.yaw)*z,z:s.z-Math.sin(s.yaw)*x+Math.cos(s.yaw)*z}
+}
+function evacuationTick(s,dt,walk){
+ const e=s.evac
+ if(e.order)e.saved=Math.min(s.passengers.length,Math.floor((s.elapsed-e.order)/.78))
+ for(let i=0;i<s.roles.length;i++){
+  const f=s.feet[i],r=s.roles[i]
+  if(r==='slide'){
+   f.age+=dt
+   const u=clamp(f.age/1.8,0,1),v=u*u*(3-2*u),d=i%2?-1:1
+   Object.assign(f,escapePoint(s,d*(2.69+6*v),-8.6),{y:2.63-(e.wet?2.24:2.63)*v})
+   if(u>=1){s.roles[i]=e.wet?'raft':'ground';f.age=0}
+  }else if(r==='raft'){
+   const move=walk?.[i],x=axis(move?.x),z=axis(move?.z),k=dt*8/Math.max(1,Math.hypot(x,z))
+   const a=f.x+k*x,b=f.z+k*z
+   // Allow a raft spawned at a shoreline to paddle back into open water.
+   if(ground(s,a,b).water||!ground(s,f.x,f.z).water){f.x=a;f.z=b}
+   f.y=.39+.06*Math.sin(s.elapsed*2+i)
+   for(const p of e.targets)if(!p.found&&Math.hypot(f.x-p.x,f.z-p.z)<4){p.found=true;say(s,'Survivor rescued',2)}
+  }
+ }
+ if(!e.complete&&e.saved===s.passengers.length&&e.targets.every(p=>p.found)&&s.roles.every((r,i)=>!s.connected[i]||['raft','ground'].includes(r))){
+  e.complete=true;s.report.grade='A';s.rescues+=e.saved+e.targets.length;say(s,'All safe • Rescue complete',9)
+ }
+}
+function cabinPhysics(s,dt,poses){
+ if(!s.cargo)return
+ s.blackout=Math.max(0,s.blackout-dt)
+ if(s.air&&s.period){
+  if(s.weather==='Storm'&&s.airtime>s.nextBolt)newIncident(s,'bolt')
+  if(s.airtime>s.nextLeak&&s.y>35)newIncident(s,'leak')
+ }
+ s.pressure=clamp(s.pressure+dt*(s.leak?-3.4:9),0,100)
+ if(s.leak){
+  for(const p of s.passengers)p.calm=Math.max(0,p.calm-dt*(s.belt?.36:1.21))
+  if(s.pressure<25)s.damage=Math.min(100,s.damage+dt*.6)
+ }
+ for(const [j,o] of s.cargo.entries()){
+  const i=o.owner,p=poses?.[i]
+  if(i>=0&&(s.roles[i]!=='cabin'||s.holds[i]!==o.kind||s.down)){releaseCargo(s,i);if(s.holds[i]===o.kind)s.holds[i]=''}
+  if(o.owner>=0){
+   if(p){
+    const h=p.hands?.[p.toolSide||0]||[.3,-.4,-.42],c=Math.cos(p.yaw),v=Math.sin(p.yaw)
+    const a=clamp(p.pos[0]+h[0]*c+h[2]*v,-1.2,1.2),b=clamp(p.pos[2]+h[2]*c-h[0]*v,-6.3,3),y=clamp(h[1]+1.61,.15,2.4)
+    if(dt>0){o.vx=clamp((a-o.x)/dt,-4,4);o.vz=clamp((b-o.z)/dt,-4,4);o.vy=clamp((y-o.y)/dt,-4,4)}
+    Object.assign(o,{x:a,y,z:b})
+   }
+   continue
+  }
+  const h=o.kind==='Bag'?.16:o.kind==='Sandwich'?.05:.14
+  if(s.leak){
+   o.vx+=dt*((.65-o.x)*5+7*Math.cos(s.elapsed*3+j))
+   o.vy+=dt*((1.4-o.y)*8+6*Math.sin(s.elapsed*4+j))
+   o.vz+=dt*((-2.02-o.z)*3+5*Math.sin(j+s.elapsed*2))
+   o.spin+=dt*(2+j*.41)
+  }else{
+   o.vy-=dt*9.4
+   if(o.y<=h+.02){o.vx*=Math.exp(-dt*5);o.vz*=Math.exp(-dt*5);o.spin*=Math.exp(-dt*7)}
+  }
+  for(const [k,min,max] of [['x',-1.25,1.25],['z',-6.35,3],['y',h,2.37]]){
+   const v='v'+k
+   o[k]+=o[v]*dt
+   if(o[k]<min||o[k]>max){o[k]=clamp(o[k],min,max);o[v]*=-.43}
+  }
+ }
+}
+
 const rooms=new Map(),board=[]
 const server=http.createServer(async(req,res)=>{
  let path
@@ -5892,7 +6062,7 @@ function pose(m){
   if(length<.001)return p
   return [...p,...q.map(a=>a/length),...vec(v.slice(7,10),3,1).map(a=>Math.max(0,a))]
  }
- return {pos:vec(m.pos,3,1e8),yaw:clean(m.yaw,7),head:vec(m.head,6,8),hands:[hand(m.hands?.[0]),hand(m.hands?.[1])],cart:!!m.cart,toolSide:m.toolSide===0?0:1}
+ return {uniform:typeof m.uniform==='string'&&/^#[a-f0-9]{6}$/i.test(m.uniform)?m.uniform:null,pos:vec(m.pos,3,1e8),yaw:clean(m.yaw,7),head:vec(m.head,6,8),hands:[hand(m.hands?.[0]),hand(m.hands?.[1])],cart:!!m.cart,toolSide:m.toolSide===0?0:1}
 }
 function score(r){
  const s=r.s
@@ -5917,13 +6087,16 @@ wss.on('connection',c=>{
    if(m.type==='host'){
     if(rooms.size>=80)return error('All rooms in use')
     const code=id()
-    room={code,tag:code.slice(0,2)+'-'+randomInt(100,999),s:newFlight(m.options||{}),users:[c,null],poses:[null,null],walk:[null,null],seq:0,cmd:{},last:0}
+    room={code,tag:code.slice(0,2)+'-'+randomInt(100,999),s:newFlight(m.options||{}),users:[c,null,null,null],poses:Array(4).fill(null),walk:Array(4).fill(null),seq:0,cmd:{},last:0}
     rooms.set(code,room);who=0
    }else if(m.type==='join'){
     const r=rooms.get(String(m.code).toUpperCase())
     if(!r)return error('Room unavailable. Check the five characters.')
-    if(r.users[1])return error('This aircraft has two players already.')
-    room=r;who=1;r.users[1]=c;r.s.crew=true;r.s.roles[1]='cabin';r.s.holds[1]=''
+    const slot=r.users.indexOf(null)
+    if(slot<0)return error('This aircraft already has four players.')
+    if(r.s.evac||r.s.final)return error('Flight ending. Join after the restart.')
+    room=r;who=slot;r.users[who]=c;r.s.connected[who]=true;r.s.count++;r.s.crew=true
+    r.s.roles[who]='cabin';r.s.holds[who]='';r.s.feet[who]=null
    }else return
    send(c,{type:'ready',code:room.code,who,s:room.s});return
   }
@@ -5938,7 +6111,7 @@ wss.on('connection',c=>{
    if(m.a==='restart'&&!who){
     score(room)
     const old=room.s;room.s=newFlight({...old,long:old.long??(old.gap===7200),count:old.passengers.length,night:old.clock<.15})
-    room.s.crew=!!room.users[1];room.walk=[null,null];room.cmd={};room.scored=false;room.poses=[null,null];cast(room,{type:'restart',s:room.s})
+    room.s.connected=room.users.map(Boolean);room.s.count=room.users.filter(Boolean).length;room.s.crew=room.s.count>1;room.walk.fill(null);room.cmd={};room.scored=false;room.poses.fill(null);cast(room,{type:'restart',s:room.s})
    }else if(m.a==='board'){
     const v=room.poses[who]?.pos
     if(v&&Math.hypot(v[0]-room.s.x,v[2]-room.s.z)<27)action(room.s,who,m.a)
@@ -5951,17 +6124,21 @@ wss.on('connection',c=>{
  c.on('close',()=>{
   if(!room||rooms.get(room.code)!==room)return
   if(!who){
-   score(room);rooms.delete(room.code);send(room.users[1],{type:'end'});room.users[1]?.close()
+   score(room);rooms.delete(room.code)
+   for(const guest of room.users.slice(1))if(guest){send(guest,{type:'end'});guest.close()}
   }else{
-   if(room.s.roles[1]==='pilot'){room.cmd={};room.last=0;room.s.paused=false}
-   room.walk[1]=room.s.feet[1]=null;room.users[1]=room.poses[1]=null;room.s.crew=false;room.s.holds[1]='';room.s.roles[1]='cabin'
+   if(room.s.roles[who]==='pilot'){room.cmd={};room.last=0;room.s.paused=false}
+   room.users[who]=room.poses[who]=room.walk[who]=room.s.feet[who]=null
+   room.s.connected[who]=false;room.s.count--;room.s.crew=room.s.count>1
+   room.s.holds[who]='';room.s.roles[who]='cabin'
+   for(const o of room.s.cargo)if(o.owner===who)o.owner=-1
   }
  })
 })
 setInterval(()=>{
  for(const r of rooms.values()){
   const now=Date.now()
-  step(r.s,1/30,{...(now-r.last<400?r.cmd:{}),walk:r.walk.map(v=>v&&now-v.time<260?v:null)})
+  step(r.s,1/30,{...(now-r.last<400?r.cmd:{}),poses:r.poses,walk:r.walk.map(v=>v&&now-v.time<260?v:null)})
   if(r.s.final)score(r)
   if(++r.seq%2===0)cast(r,{type:'state',s:r.s,poses:r.poses,seq:r.seq})
  }
