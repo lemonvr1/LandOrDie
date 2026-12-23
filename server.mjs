@@ -5289,9 +5289,77 @@ export function onStrip(s,x=s.x,z=s.z){
  const f=field(s,x,z)
  return Math.abs(x-f.x)<f.width && Math.abs(z-f.z)<490
 }
+// Each route gets a different pass. The same 50 m grid feeds both the
+// renderer and triangle collision, so the visible summit is the real one.
+export const gaps=[2,9,13,17,21,12,11,10]
+export function passes(s,leg=s.target){
+ if(s.mode==='Training'||s.gap<tile*8||leg<1)return []
+ const N=s.gap/tile, count=N>=16?2:1
+ return Array.from({length:count},(_,j)=>{
+  const f=hash(leg,j,s.seed+239),k=Math.round(N*((j+1)/(count+1)+(f-.5)*.15))
+  return {z:-((leg-1)*N+k)*tile,h:Math.round(210+s.level*39+hash(j,leg,s.seed)*133),leg,j}
+ })
+}
+export function passAt(s,k){
+ const leg=Math.ceil(-k*tile/s.gap)
+ return passes(s,leg).find(m=>m.z===k*tile)
+}
+export function summit(s,m,x,z){
+ const edge=clamp((2880-Math.abs(x))/480,0,1),wave=Math.sin(x*.008)*.09+Math.sin(x*.021)*.056
+ const center=Math.sin(x*.005)*88+Math.sin(x*.023)*30
+ const spread=Math.abs(z-m.z-center)/510,base=Math.max(0,1-spread)
+ const h=m.h*edge*base*(.86+wave+.14*hash(x,z,s.seed))
+ return Math.max(0,h*clamp((600-Math.abs(z-m.z))/140,0,1))
+}
+export function terrainAt(s,m,x,z){
+ const a=Math.floor(x/50)*50,b=Math.floor(z/50)*50,u=(x-a)/50,v=(z-b)/50
+ const h=(i,j)=>summit(s,m,a+i*50,b+j*50)
+ return u+v<1?h(0,0)*(1-u-v)+h(1,0)*u+h(0,1)*v:h(1,1)*(u+v-1)+h(0,1)*(1-u)+h(1,0)*(1-v)
+}
+export function ridgeAlert(s){
+ if(!s.air||Math.abs(s.x)>2960)return
+ for(const m of passes(s)){
+  const d=s.z-m.z
+  if(d>=-515&&d<Math.max(2600,s.speed*27))return {...m,d,clearance:Math.ceil((m.h*1.15+38)/10)*10}
+ }
+}
+export function balloonPos(b,t,i){
+ const u=t-b.start
+ return {x:b.x+Math.sin(u*.18+i)*31+i*69,z:b.z+i*24,y:b.y+i*17+Math.cos(u*.23+i)*9}
+}
+function routeEvents(s,dt){
+ if(s.air)s.takeoff=null
+ else if(s.period){
+  if(!s.takeoff&&s.power>.04)s.takeoff=s.elapsed+[0,45,36,28,22][s.level]
+  if(s.takeoff&&s.elapsed>=s.takeoff){fail(s,'Takeoff timer expired');return}
+ }
+ if(!s.air||s.mode==='Training')return
+ if(s.airtime>=(s.nextBalloon??60)&&!s.balloons){
+  const dist=Math.max(790,s.speed*15),u=Math.sin(s.yaw),v=Math.cos(s.yaw)
+  s.nextBalloon=s.airtime+56+roll(s)*57
+  if(guidance(s).d>dist+1050&&!ridgeAlert(s)){
+   s.balloons={start:s.elapsed,x:s.x-u*dist,z:s.z-v*dist,y:Math.max(80,s.y+roll(s)*38-19)}
+   say(s,'Balloon crossing • Climb or turn',6)
+  }
+ }
+ if(s.balloons){
+  const b=s.balloons
+  if(s.elapsed-b.start>44){s.balloons=null;return}
+  for(let i=-1;i<=1;i++){
+   const q=balloonPos(b,s.elapsed,i)
+   if(Math.hypot(q.x-s.x,q.z-s.z)<26&&Math.abs(q.y-s.y)<30){
+    s.strike={type:'balloon',x:q.x,z:q.z,h:q.y,w:34,d:34}
+    s.balloons=null;fail(s,'Balloon collision');return
+   }
+  }
+ }
+}
+
 export function chunk(s,i,k){
  const x=i*tile,z=k*tile,r=t=>hash(i+t,k-t,s.seed),a=field(s,x,z)
  const strip=x===a.x&&z===a.z,urban=strip&&(a.i!==0&&s.level>=3||s.city)
+ const ridge=Math.abs(i)<=2?passAt(s,k):null
+ if(ridge)return {x,z,strip:false,urban:false,biome:'Alpine',objects:[],water:false,ridge}
  const water=!strip&&i%4!==0&&r(3)<.22
  const biome=strip?'Port':water?'Ocean':['Forest','Alpine','Desert','Meadow','City'][Math.floor(r(0)*5)]
  const objects=[]
@@ -5307,7 +5375,7 @@ export function chunk(s,i,k){
   if(town){u=(b%10-4.5)*109;v=(Math.floor(b/10)-4)*119}
   if(Math.abs(i%4)===0&&Math.abs(u)<(town?95:245))continue
   if(strip&&u>0&&u<270&&v>-140&&v<325)continue
-  if(town)add('towerblock',u,v,29+y*39,34+j*33,22+j*j*(urban?196:112),y)
+  if(town)add('towerblock',u,v,29+y*39,34+j*33,48+j*j*(urban?510:337),y)
   else if(!strip&&y>.75)add('hill',u,v,134+j*183,134+j*183,58+j*170,y)
   else if(biome==='Forest'||j>.25)add('tree',u,v,9,9,8+y*20,j)
   else add('house',u,v,29,24,13+j*7,y)
@@ -5324,6 +5392,7 @@ export function ground(s,x,z){
 }
 export function obstacle(s,x,z,y,walking=false){
  const cell=ground(s,x,z),r=walking?.28:3
+ if(cell.ridge&&y+1<terrainAt(s,cell.ridge,x,z))return {type:'hill',x,z,h:y,w:26,d:26}
  for(const o of cell.objects){
   const a=Math.abs(o.x-x),b=Math.abs(o.z-z)
   if(a>o.w/2+r||b>o.d/2+r)continue
@@ -5338,7 +5407,7 @@ export function newFlight(opt={}){
  const mode=modes.includes(opt.mode)?opt.mode:modes[0],custom=mode===modes[7],plane=[0,1,2].includes(opt.plane)?opt.plane:0
  const seed=(Number(opt.seed)>>>0)||1423,level=[0,1,2,3,4,2,0,2][modes.indexOf(mode)]
  const s={version:4,mode,level,plane,paint:[0,1,2].includes(opt.paint)?opt.paint:0,seed,rng:seed,
-  city:custom&&!!opt.city,gap:tile*[2,3,4,5,6,4,3,custom&&opt.long?6:3][modes.indexOf(mode)],
+  city:custom&&!!opt.city,long:custom&&!!opt.long,gap:tile*(custom&&opt.long?20:gaps[modes.indexOf(mode)]),
   period:custom?clamp(Number(opt.period)||45,10,180):[0,53,35,24,16][level],
   weather:custom&&skies.includes(opt.weather)?opt.weather:level===3?'Rain':level===4?'Storm':'Clear',
   clock:opt.night?0:.37,cycle:mode!=='Training',elapsed:0,airtime:0,distance:0,
@@ -5346,7 +5415,7 @@ export function newFlight(opt={}){
   air:false,landings:0,damage:0,calm:100,food:14,water:14,temp:22,fuel:100,wind:0,windTime:0,
   next:0,nextSky:35,nextCall:17,nextBot:9,issues:[],passengers:[],rush:0,final:null,report:null,flash:0,
   notice:'',seq:0,until:0,pa:0,target:1,paused:false,down:false,detent:0,door:false,bins:0,cart:0,holds:['',''],roles:['pilot','cabin'],crew:false,debug:false,combo:0}
- s.next=s.period*.53;s.tune={n:0,ready:0,cool:0,wins:0};s.repairs=0;s.nextGust=14;s.gust=0;s.gustEnd=0;s.gustPower=0;s.drop=null;s.stall=false;s.nextVisitor=18+roll(s)*20;s.visitor=null;s.rescues=0
+ s.nextBalloon=35+hash(2,7,s.seed)*24;s.feet=[null,null];s.next=s.period*.53;s.tune={n:0,ready:0,cool:0,wins:0};s.repairs=0;s.nextGust=14;s.gust=0;s.gustEnd=0;s.gustPower=0;s.drop=null;s.stall=false;s.nextVisitor=18+roll(s)*20;s.visitor=null;s.rescues=0
  const count=planes[plane].rows*2
  for(let i=0;i<(custom?clamp(parseInt(opt.count)||count,1,count):count);i++){
   s.passengers.push({name:names[(i+seed%14)%14],kind:Math.floor(roll(s)*4),calm:91+Math.floor(roll(s)*10),need:'',due:0,panic:false})
@@ -5366,6 +5435,7 @@ export function guidance(s){
 }
 export function fail(s,reason){
  if(s.final)return
+ s.destroyed=!['Fell from the wing','Cockpit emergency'].includes(reason)
  s.final=reason;s.report={grade:'—',title:reason,speed:Math.round(s.speed),sink:Math.abs(s.vy).toFixed(1)}
  s.power=0;s.speed=0;s.vy=0;s.paused=false;say(s,reason,20)
 }
@@ -5424,12 +5494,108 @@ function repair(s,tool,role){
  s.damage=Math.max(0,s.damage-6)
  s.repairs=(s.repairs||0)+1;say(s,issue.id+' cleared')
 }
+// All wing surfaces use aircraft-local coordinates. Render and movement share these dimensions.
+export function wingShape(plane){
+ const a=planes[plane],b=a.span/2,jet=plane===2,h=a.length/2
+ const lead=jet?-h*.72:-2.8,tip=h*(jet?.6:.4)
+ return [[1,.1,lead],[b,1,tip],[b,1,tip+1.6],[b*.5,.4,4.3],[1,.1,jet?8:3.6]]
+}
+export function pathAt(plane,x){
+ const a=planes[plane],B=a.span/2,jet=plane===2
+ const t=clamp((Math.abs(x)-2.48)/(B-3.48),0,1)
+ const start=jet?-2.65:.36,end=a.length*(jet?.30:.20)+.49
+ return {z:start+(end-start)*t,y:.61+.81*t,width:1.03-.46*t}
+}
+export function wingFloor(plane,x,z){
+ x=Math.abs(x)
+ const b=planes[plane].span/2
+ if(x>b||x<2.48)return null
+ const lane=pathAt(plane,x)
+ if(x<=b-1&&Math.abs(z-lane.z)<=lane.width)return lane.y
+ // Match the triangle fan of the swept wing, including the raised end cap.
+ const shape=wingShape(plane),a=shape[0],tip=shape[1][2]
+ if(x>=b-.95&&z>=tip-.25*(b-x)/.95&&z<=tip+1.6-.1*(b-x)/.95)return 1.34
+ let floor=null
+ for(let i=1;i<shape.length-1;i++){
+  const p=shape[i],q=shape[i+1]
+  const u=p[0]-a[0],v=p[2]-a[2],w=q[0]-a[0],h=q[2]-a[2],det=u*h-v*w
+  const f=((x-a[0])*h-(z-a[2])*w)/det,g=(u*(z-a[2])-v*(x-a[0]))/det
+  if(f>=-1e-6&&g>=-1e-6&&f+g<=1.000001)floor=Math.max(floor||0,.31+a[1]+(p[1]-a[1])*f+(q[1]-a[1])*g)
+ }
+ return floor
+}
+function wingStart(s,r){
+ const d=r==='left'?-1:1,x=d*3.13,a=pathAt(s.plane,x)
+ return {x,y:a.y,z:a.z,vx:0,vz:0,yaw:-d*Math.atan2(planes[s.plane].span/2-4.13,a.z-pathAt(s.plane,planes[s.plane].span/2-1).z)}
+}
+// YXZ rotation matches the rendered aircraft.
+function shipVector(s,x,y,z){
+ const C=Math.cos,S=Math.sin,u=x*C(s.bank)-y*S(s.bank),v=x*S(s.bank)+y*C(s.bank)
+ const w=v*S(s.pitch)+z*C(s.pitch)
+ return [u*C(s.yaw)+w*S(s.yaw),v*C(s.pitch)-z*S(s.pitch),w*C(s.yaw)-u*S(s.yaw)]
+}
+function detach(s,i,f){
+ const [x,y,z]=shipVector(s,f.x,f.y,f.z)
+ const [vx,vy,vz]=shipVector(s,f.vx,0,f.vz-s.speed)
+ const dir=shipVector(s,-Math.sin(f.yaw),0,-Math.cos(f.yaw))
+ Object.assign(f,{x:s.x+x,y:Math.max(0,s.y+2.61+y),z:s.z+z,vx,vy:s.vy+vy-s.speed*Math.sin(s.pitch),vz,
+  yaw:Math.atan2(-dir[0],-dir[2]),age:0,spin:Math.sign(f.x),tilt:s.pitch,roll:s.bank,heading:s.yaw,face:f.yaw})
+ s.roles[i]='freefall';s.holds[i]=''
+}
+function feetTick(s,dt,walk){
+ s.feet??=[null,null]
+ for(let i=0;i<2;i++){
+  const r=s.roles[i]
+  if(wingRole(r)){
+   const f=s.feet[i]??=wingStart(s,r),d=r==='left'?-1:1
+   const input=walk?.[i]||{}
+   if(Number.isFinite(input.yaw))f.yaw=angle(input.yaw)
+   const x=axis(input.x),z=axis(input.z),speed=2.72/Math.max(1,Math.hypot(x,z))
+   if(s.down){
+    f.vx+=Math.sin(s.bank)*Math.cos(s.pitch)*dt*10
+    f.vz+=Math.sin(s.pitch)*dt*12
+   }else{
+    const a=Math.min(1,dt*13)
+    f.vx+=(x*speed+Math.sin(s.bank)*1.55+s.gust*1.3-f.vx)*a
+    f.vz+=(z*speed+Math.sin(s.pitch)*1.52-f.vz)*a
+   }
+   f.x+=f.vx*dt;f.z+=f.vz*dt
+   // Only the fuselage blocks movement. No invisible wall at the wing edges.
+   if(f.x*d<2.7){f.x=d*2.7;f.vx=0}
+   const floor=wingFloor(s.plane,f.x,f.z)
+   if(floor===null||Math.cos(s.pitch)*Math.cos(s.bank)<-.05)detach(s,i,f)
+   else f.y=floor
+  }else if(r==='freefall'){
+   const f=s.feet[i];f.age+=dt
+   f.vx*=Math.exp(-.32*dt);f.vz*=Math.exp(-.32*dt)
+   f.vy+=(-9.81-.0035*f.vy*Math.abs(f.vy))*dt
+   f.x+=f.vx*dt;f.y+=f.vy*dt;f.z+=f.vz*dt
+   const hit=obstacle(s,f.x,f.z,f.y,true)
+   if(f.y<=0||hit){
+    f.y=Math.max(0,f.y)
+    if(hit||ground(s,f.x,f.z).water||Math.hypot(f.vx,f.vy,f.vz)>11){
+     s.roles[i]='dead';s.holds[i]=''
+     say(s,'Crew member fell from the wing',4)
+     if(!s.crew||s.roles.every(v=>v==='dead'))fail(s,'Fell from the wing')
+    }else{s.roles[i]='ground';say(s,'Landed on foot',2)}
+   }
+  }
+ }
+}
+
 export function action(s,who,a){
  if(typeof a!=='string'||a.length>60)return
  const [key,arg]=a.split(':'),p=who===0,role=s.roles[who],captain=role==='pilot',held=s.holds[who]
  if(key==='pause'&&p&&!s.final){s.paused=!s.paused;return}
  if(s.paused)return
  const wing=['left','right'].includes(role)
+ if(s.destroyed)return
+ if(role==='dead'||role==='freefall'){
+  if(s.final)return
+  if(role==='freefall'&&key==='glide'&&s.feet[who].y>=10)s.roles[who]='glide'
+  if(role==='dead'&&key==='respawn'&&s.crew){s.roles[who]='cabin';s.feet[who]=null}
+  return
+ }
  if(s.down&&!captain&&!['ground','glide'].includes(role)&&!s.final){
   if(key==='station'&&!s.roles.includes('pilot')){s.roles[who]='pilot';s.holds[who]=''}
   return
@@ -5443,7 +5609,7 @@ export function action(s,who,a){
   s.food=s.water=14;say(s,'Snack cart stocked  /  14 meals and drinks');return
  }
  if(key==='wing'&&['cabin','bay','pilot'].includes(role)&&['left','right'].includes(arg)&&!s.final){
-  s.roles[who]=arg;return
+  s.feet??=[null,null];s.feet[who]=wingStart(s,arg);s.roles[who]=arg;return
  }
  if(key==='return'&&wing){s.roles[who]='cabin';return}
  if(key==='bin'&&role==='cabin'&&Number.isInteger(+arg)&&+arg>=0&&+arg<14){s.bins^=(1<<+arg);return}
@@ -5518,7 +5684,7 @@ function visitor(s,alien){
  s.visitor={kind:alien?'Alien swarm':'Saboteur',lane:1,next:0,left:alien?4:3,end:s.elapsed+26}
  say(s,s.visitor.kind+'  /  Use the stasis blaster')
 }
-const radioLines={"day": "Flight seven, this is tower. Clear skies at departure.", "night": "Flight seven, tower. Night operations in effect. Runway lights are on.", "dusk": "Flight seven, tower. Nightfall approaching. Watch for runway lights.", "gust": "Flight seven, tower. Turbulence ahead. Fasten seat belts.", "Clear": "Flight seven, tower. Weather clearing ahead.", "Rain": "Flight seven, tower. Rain moving in. Expect reduced visibility.", "Fog": "Flight seven, tower. Fog bank ahead. Visibility dropping.", "Storm": "Flight seven, tower. Storm front approaching. Expect rough air.", "Hail": "Flight seven, tower. Hail ahead. Prepare for turbulence.", "Snow": "Flight seven, tower. Snow moving in. Watch for low visibility.", "Crosswind": "Flight seven, tower. Strong crosswinds ahead.", "currentRain": "Flight seven, tower. Rain on your route.", "currentHail": "Flight seven, tower. Hail on your route.", "currentFog": "Flight seven, tower. Fog on your route.", "currentSnow": "Flight seven, tower. Snow on your route.", "currentStorm": "Flight seven, tower. Storms on your route.", "currentCrosswind": "Flight seven, tower. Strong crosswinds on your route."}
+const radioLines={"mountain":"Flight seven, tower. High terrain ahead. Climb to clear the ridge.","day": "Flight seven, this is tower. Clear skies at departure.", "night": "Flight seven, tower. Night operations in effect. Runway lights are on.", "dusk": "Flight seven, tower. Nightfall approaching. Watch for runway lights.", "gust": "Flight seven, tower. Turbulence ahead. Fasten seat belts.", "Clear": "Flight seven, tower. Weather clearing ahead.", "Rain": "Flight seven, tower. Rain moving in. Expect reduced visibility.", "Fog": "Flight seven, tower. Fog bank ahead. Visibility dropping.", "Storm": "Flight seven, tower. Storm front approaching. Expect rough air.", "Hail": "Flight seven, tower. Hail ahead. Prepare for turbulence.", "Snow": "Flight seven, tower. Snow moving in. Watch for low visibility.", "Crosswind": "Flight seven, tower. Strong crosswinds ahead.", "currentRain": "Flight seven, tower. Rain on your route.", "currentHail": "Flight seven, tower. Hail on your route.", "currentFog": "Flight seven, tower. Fog on your route.", "currentSnow": "Flight seven, tower. Snow on your route.", "currentStorm": "Flight seven, tower. Storms on your route.", "currentCrosswind": "Flight seven, tower. Strong crosswinds on your route."}
 function towerTick(s){
  const t=s.elapsed,air=s.airtime
  const r=s.radio??={id:0,until:0,pending:[],forecast:null}
@@ -5529,6 +5695,10 @@ function towerTick(s){
    queue('night',t+9)
    if(s.weather!=='Clear')queue('current'+s.weather,t+17)
   }else queue(s.weather==='Clear'?'day':'current'+s.weather,t+9)
+ }
+ const peak=ridgeAlert(s)
+ if(peak&&r.peak!==peak.z&&s.y<peak.clearance){
+  r.peak=peak.z;r.pending.unshift({key:'mountain',expires:t+8})
  }
  if(s.cycle&&s.clock>=.848&&s.clock<.884&&!r.dusk){
   queue('dusk',t+21);r.dusk=true
@@ -5612,7 +5782,9 @@ export function step(s,dt,cmd={}){
  s.power=clamp(s.power+dt*(helm?axis(cmd.power)*.48:0),0,1)
  if(!s.air&&(!helm||cmd.brake))s.power=0
  const vmax=spec.max*(s.flaps?.71:1)*(s.air&&s.gear?.94:1)*(broken(s,'Engine fault')?.66:1)
- const target=s.fuel>0?s.power*vmax*(1-s.damage*.004):0
+ const steep=s.air?clamp((Math.sin(s.pitch)-.5)/.47,0,1):0
+ const target=s.fuel>0?s.power*vmax*(1-s.damage*.004)*(1-steep*.93):0
+ s.vertical=s.air&&Math.sin(s.pitch)>.967?(s.vertical||0)+dt:0
  s.speed+=(target-s.speed)*Math.min(1,dt*(cmd.brake&&helm&&!s.air?2.5:s.air?.42:.55))
  if(s.speed<.13&&target===0)s.speed=0
  s.fuel=clamp(s.fuel-dt*(s.power*.11+(broken(s,'Fuel drain')?.76:0)),0,100)
@@ -5634,8 +5806,10 @@ export function step(s,dt,cmd={}){
  // Continuous pitch. A brief detent makes it easy to stop on vertical or complete a loop.
  const half=Math.PI/2, old=s.pitch
  const rate=.42+.49*clamp((Math.abs(old)-.22)/.64,0,1)
- if(lift&&Math.sign(lift)!==s.detentDir||!lift&&assist)s.detent=0
- if(s.detent>0)s.detent-=dt
+ if(s.stall){s.detent=0}
+ else if(lift&&Math.sign(lift)!==s.detentDir||!lift&&assist)s.detent=0
+ if(s.stall)s.detent=0
+ else if(s.detent>0)s.detent-=dt
  else if(!lift&&assist)s.pitch*=Math.exp(-dt*1.65)
  else if(!lift&&s.air){
   // Pitch toward the ground when the stick is released, even when inverted.
@@ -5651,12 +5825,16 @@ export function step(s,dt,cmd={}){
  s.down=s.air&&Math.cos(s.pitch)*Math.cos(s.bank)<(s.down?.78:.49)
  if(!s.air){s.pitch=clamp(s.pitch,0,s.speed>spec.lift*.75?.23:0);if(s.speed>1)s.door=false}
  const min=spec.lift*(s.flaps?.78:1)
- const stalled=s.air&&s.speed<min*(s.stall?1.04:.81)
- if(stalled&&!s.stall)say(s,'STALL  /  Add power and ease the nose down')
+ const stalled=s.air&&(s.stall?(s.speed<min*1.04||s.pitch>.06||s.elapsed<s.stallEnd):s.speed<min*.81||s.vertical>=1.1)
+ if(stalled&&!s.stall){
+  s.stallEnd=s.elapsed+1.65;s.detent=0
+  say(s,'STALL  /  Add power and ease the nose down')
+ }
  if(s.stall&&!stalled)say(s,'Lift restored',2)
  s.stall=stalled
  if(stalled){
-  s.pitch+=clamp(-.34-s.pitch,-dt*.76,dt*.76)
+  s.pitch+=clamp(-.34-s.pitch,-dt*1.18,dt*1.18)
+  s.down=Math.cos(s.pitch)*Math.cos(s.bank)<(s.down?.78:.49)
   s.bank+=dt*.17*Math.sin(s.elapsed*13)
  }
  const climb=(stalled?Math.min(-6,Math.sin(s.pitch)*s.speed):Math.sin(s.pitch)*s.speed)-Math.max(0,min-s.speed)*.84+s.wind*(assist?.32:1.2)+s.gust*(assist?2.3:5.6)
@@ -5667,7 +5845,11 @@ export function step(s,dt,cmd={}){
  s.x-=Math.sin(s.yaw)*travel-s.wind*dt*3+s.gust*dt*5;s.z-=Math.cos(s.yaw)*travel
  s.distance+=s.speed*dt;s.y=Math.max(0,s.y+s.vy*dt)
  const hit=obstacle(s,s.x,s.z,s.y)
- if(hit){fail(s,hit.type==='hill'?'Mountain collision':'Obstacle collision');return}
+ if(hit){s.strike={...hit};fail(s,hit.type==='hill'?'Mountain collision':'Obstacle collision');return}
+ routeEvents(s,dt)
+ if(s.final)return
+ feetTick(s,dt,cmd.walk)
+ if(s.final)return
  if(s.air){
   s.airtime+=dt
   if(!s.y){touchdown(s);return}
@@ -5727,7 +5909,7 @@ wss.on('connection',c=>{
    if(m.type==='host'){
     if(rooms.size>=80)return error('All rooms in use')
     const code=id()
-    room={code,tag:code.slice(0,2)+'-'+randomInt(100,999),s:newFlight(m.options||{}),users:[c,null],poses:[null,null],seq:0,cmd:{},last:0}
+    room={code,tag:code.slice(0,2)+'-'+randomInt(100,999),s:newFlight(m.options||{}),users:[c,null],poses:[null,null],walk:[null,null],seq:0,cmd:{},last:0}
     rooms.set(code,room);who=0
    }else if(m.type==='join'){
     const r=rooms.get(String(m.code).toUpperCase())
@@ -5740,18 +5922,20 @@ wss.on('connection',c=>{
   if(rooms.get(room.code)!==room)return
   if(m.type==='input'){
    room.poses[who]=pose(m)
+   room.walk[who]={x:axis(m.walk?.[0]?.x),z:axis(m.walk?.[0]?.z),yaw:room.poses[who].yaw,time:now}
    if(room.s.roles[who]==='pilot'){room.cmd={turn:axis(m.turn),pitch:axis(m.pitch),power:axis(m.power),brake:!!m.brake};room.last=now}
   }
   if(m.type==='action'){
-   const seat=room.s.roles.indexOf('pilot')
+   const prev=room.s.roles[who],seat=room.s.roles.indexOf('pilot')
    if(m.a==='restart'&&!who){
     score(room)
-    const old=room.s;room.s=newFlight({...old,long:old.gap===7200,count:old.passengers.length,night:old.clock<.15})
-    room.s.crew=!!room.users[1];room.cmd={};room.scored=false;room.poses=[null,null];cast(room,{type:'restart',s:room.s})
+    const old=room.s;room.s=newFlight({...old,long:old.long??(old.gap===7200),count:old.passengers.length,night:old.clock<.15})
+    room.s.crew=!!room.users[1];room.walk=[null,null];room.cmd={};room.scored=false;room.poses=[null,null];cast(room,{type:'restart',s:room.s})
    }else if(m.a==='board'){
     const v=room.poses[who]?.pos
     if(v&&Math.hypot(v[0]-room.s.x,v[2]-room.s.z)<27)action(room.s,who,m.a)
    }else action(room.s,who,m.a)
+   if(prev!==room.s.roles[who])room.walk[who]=null
    if(seat!==room.s.roles.indexOf('pilot')){room.cmd={};room.last=0}
 
   }
@@ -5762,13 +5946,14 @@ wss.on('connection',c=>{
    score(room);rooms.delete(room.code);send(room.users[1],{type:'end'});room.users[1]?.close()
   }else{
    if(room.s.roles[1]==='pilot'){room.cmd={};room.last=0;room.s.paused=false}
-   room.users[1]=room.poses[1]=null;room.s.crew=false;room.s.holds[1]='';room.s.roles[1]='cabin'
+   room.walk[1]=room.s.feet[1]=null;room.users[1]=room.poses[1]=null;room.s.crew=false;room.s.holds[1]='';room.s.roles[1]='cabin'
   }
  })
 })
 setInterval(()=>{
  for(const r of rooms.values()){
-  step(r.s,1/30,Date.now()-r.last<400?r.cmd:{})
+  const now=Date.now()
+  step(r.s,1/30,{...(now-r.last<400?r.cmd:{}),walk:r.walk.map(v=>v&&now-v.time<260?v:null)})
   if(r.s.final)score(r)
   if(++r.seq%2===0)cast(r,{type:'state',s:r.s,poses:r.poses,seq:r.seq})
  }
