@@ -5884,7 +5884,15 @@ function id(){
 function pose(m){
  const clean=(n,k)=>Number.isFinite(n)?clamp(n,-k,k):0
  const vec=(v,n,k)=>Array.from({length:n},(_,i)=>clean(v?.[i],k))
- return {pos:vec(m.pos,3,1e8),yaw:clean(m.yaw,7),head:vec(m.head,6,8),hands:[0,1].map(i=>Array.isArray(m.hands?.[i])?vec(m.hands[i],3,4):null),cart:!!m.cart}
+ function hand(v){
+  if(!Array.isArray(v))return null
+  const p=vec(v,3,4)
+  if(v.length<10)return p
+  const q=vec(v.slice(3,7),4,1),length=Math.hypot(...q)
+  if(length<.001)return p
+  return [...p,...q.map(a=>a/length),...vec(v.slice(7,10),3,1).map(a=>Math.max(0,a))]
+ }
+ return {pos:vec(m.pos,3,1e8),yaw:clean(m.yaw,7),head:vec(m.head,6,8),hands:[hand(m.hands?.[0]),hand(m.hands?.[1])],cart:!!m.cart,toolSide:m.toolSide===0?0:1}
 }
 function score(r){
  const s=r.s
